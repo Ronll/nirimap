@@ -1,8 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-
 use gtk4::cairo::{Context, Operator};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -15,11 +13,6 @@ use crate::state::{MinimapState, Window, Workspace};
 
 /// Outer padding around the minimap content, in minimap pixels.
 const PADDING: f64 = 4.0;
-
-/// After `release`, shows are ignored this long: niri reports the move a bind made (and the bind's
-/// `SIGUSR1`) a moment after the key is down, so a quick tap of e.g. Mod+L can deliver its show after
-/// the modifier is already released, which would flash the minimap back up.
-const RELEASE_GRACE: Duration = Duration::from_millis(150);
 
 #[derive(Clone)]
 pub struct MinimapWidget {
@@ -38,8 +31,6 @@ pub struct MinimapWidget {
     palette: Rc<Cell<Palette>>,
     /// Between `hold` and `release`: shown stays shown, with no auto-hide
     held: Rc<Cell<bool>>,
-    /// When `release` last ran, for [`RELEASE_GRACE`]
-    released_at: Rc<Cell<Option<Instant>>>,
 }
 
 impl MinimapWidget {
@@ -65,7 +56,6 @@ impl MinimapWidget {
             icon_cache: Rc::new(RefCell::new(IconCache::new())),
             palette: Rc::new(Cell::new(palette)),
             held: Rc::new(Cell::new(false)),
-            released_at: Rc::new(Cell::new(None)),
         };
 
         widget.setup_draw_handler();
@@ -83,13 +73,6 @@ impl MinimapWidget {
     /// Show (fading in over `fade_in_ms`), scheduling auto-hide unless
     /// `always_visible`.
     pub fn show(&self) {
-        if self
-            .released_at
-            .get()
-            .is_some_and(|at| at.elapsed() < RELEASE_GRACE)
-        {
-            return;
-        }
         if let Some(window) = self.window.borrow().as_ref() {
             if !window.is_visible() {
                 window.set_opacity(0.0);
@@ -109,7 +92,6 @@ impl MinimapWidget {
     /// stays up.
     pub fn hold(&self) {
         self.held.set(true);
-        self.released_at.set(None);
         self.cancel_hide_timeout();
         let visible = self
             .window
@@ -125,7 +107,6 @@ impl MinimapWidget {
     /// Stop holding and hide now (fading out over `fade_out_ms`), unless `always_visible`.
     pub fn release(&self) {
         self.held.set(false);
-        self.released_at.set(Some(Instant::now()));
         if self.config.borrow().behavior.always_visible {
             return;
         }
