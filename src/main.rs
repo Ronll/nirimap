@@ -112,6 +112,22 @@ fn activate(app: &gtk4::Application, config: Rc<RefCell<Config>>) -> Result<()> 
         glib::ControlFlow::Continue
     });
 
+    // `hold` / `release` actions for a compositor bind on the modifier itself, so the minimap stays
+    // up while the modifier is held and goes away when it's released, e.g. over D-Bus:
+    // `busctl --user call com.github.nirimap /com/github/nirimap org.gtk.Actions Activate 'sava{sv}' hold 0 0`
+    for (name, action) in [
+        ("hold", MinimapWidget::hold as fn(&MinimapWidget)),
+        ("release", MinimapWidget::release),
+    ] {
+        let simple = gtk4::gio::SimpleAction::new(name, None);
+        let minimap_for_action = minimap.clone();
+        simple.connect_activate(move |_, _| {
+            tracing::debug!("action: {name}");
+            action(&minimap_for_action);
+        });
+        app.add_action(&simple);
+    }
+
     window.present();
 
     if !config.borrow().behavior.always_visible {

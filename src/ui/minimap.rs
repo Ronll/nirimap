@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk4::cairo::{Context, Operator};
 use gtk4::glib;
@@ -14,6 +15,11 @@ use crate::state::{MinimapState, Window, Workspace};
 
 /// Outer padding around the minimap content, in minimap pixels.
 const PADDING: f64 = 4.0;
+
+/// After `release`, shows are ignored this long: niri reports the move a bind made (and the bind's
+/// `SIGUSR1`) a moment after the key is down, so a quick tap of e.g. Mod+L can deliver its show after
+/// the modifier is already released, which would flash the minimap back up.
+const RELEASE_GRACE: Duration = Duration::from_millis(150);
 
 #[derive(Clone)]
 pub struct MinimapWidget {
@@ -30,6 +36,10 @@ pub struct MinimapWidget {
     icon_cache: Rc<RefCell<IconCache>>,
     /// Colours parsed from `config`; rebuilt on config reload
     palette: Rc<Cell<Palette>>,
+    /// Between `hold` and `release`: shown stays shown, with no auto-hide
+    held: Rc<Cell<bool>>,
+    /// When `release` last ran, for [`RELEASE_GRACE`]
+    released_at: Rc<Cell<Option<Instant>>>,
 }
 
 impl MinimapWidget {
@@ -54,6 +64,8 @@ impl MinimapWidget {
             last_shown_focus_id: Rc::new(Cell::new(None)),
             icon_cache: Rc::new(RefCell::new(IconCache::new())),
             palette: Rc::new(Cell::new(palette)),
+            held: Rc::new(Cell::new(false)),
+            released_at: Rc::new(Cell::new(None)),
         };
 
         widget.setup_draw_handler();
@@ -71,6 +83,13 @@ impl MinimapWidget {
     /// Show (fading in over `fade_in_ms`), scheduling auto-hide unless
     /// `always_visible`.
     pub fn show(&self) {
+        if self
+            .released_at
+            .get()
+            .is_some_and(|at| at.elapsed() < RELEASE_GRACE)
+        {
+            return;
+        }
         if let Some(window) = self.window.borrow().as_ref() {
             if !window.is_visible() {
                 window.set_opacity(0.0);
@@ -80,9 +99,39 @@ impl MinimapWidget {
         let fade_in_ms = self.config.borrow().behavior.fade_in_ms;
         fade_window(&self.window, &self.fade, 1.0, fade_in_ms, false);
 
-        if !self.config.borrow().behavior.always_visible {
+        if !self.config.borrow().behavior.always_visible && !self.held.get() {
             self.schedule_hide();
         }
+    }
+
+    /// Start holding, e.g. on a compositor bind for pressing the modifier: until [`Self::release`]
+    /// the minimap doesn't auto-hide. It doesn't show by itself; if it is up (or fading out), it
+    /// stays up.
+    pub fn hold(&self) {
+        self.held.set(true);
+        self.released_at.set(None);
+        self.cancel_hide_timeout();
+        let visible = self
+            .window
+            .borrow()
+            .as_ref()
+            .is_some_and(|window| window.is_visible());
+        if visible {
+            let fade_in_ms = self.config.borrow().behavior.fade_in_ms;
+            fade_window(&self.window, &self.fade, 1.0, fade_in_ms, false);
+        }
+    }
+
+    /// Stop holding and hide now (fading out over `fade_out_ms`), unless `always_visible`.
+    pub fn release(&self) {
+        self.held.set(false);
+        self.released_at.set(Some(Instant::now()));
+        if self.config.borrow().behavior.always_visible {
+            return;
+        }
+        self.cancel_hide_timeout();
+        let fade_out_ms = self.config.borrow().behavior.fade_out_ms;
+        fade_window(&self.window, &self.fade, 0.0, fade_out_ms, true);
     }
 
     /// Show if focus moved to a different window than the one that last

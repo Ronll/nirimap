@@ -241,6 +241,18 @@ Mod+J { spawn-sh "niri msg action focus-window-or-workspace-down; pkill -USR1 -x
 
 The minimap hides automatically after `hide_timeout_ms` milliseconds.
 
+To keep it up while a modifier is held and hide it the moment the modifier is released instead, activate
+the `hold` and `release` actions (GApplication actions on D-Bus) from a press/release bind on the modifier
+(niri 26.12+). `hold` doesn't show the minimap by itself; it stops the auto-hide while held, and `release`
+fades it out:
+
+```kdl
+Mod pass-through=true {
+    press   { spawn "busctl" "--user" "call" "com.github.nirimap" "/com/github/nirimap" "org.gtk.Actions" "Activate" "sava{sv}" "hold" "0" "0"; }
+    release { spawn "busctl" "--user" "call" "com.github.nirimap" "/com/github/nirimap" "org.gtk.Actions" "Activate" "sava{sv}" "release" "0" "0"; }
+}
+```
+
 Set `fade_in_ms` / `fade_out_ms` to fade it in and out instead of popping (for example 120 and 180). If it is shown again while fading out, it fades back in from its current opacity.
 
 By default, the minimap stays hidden for floating-window activity:
